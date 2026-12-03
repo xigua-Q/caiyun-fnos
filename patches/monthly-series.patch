@@ -1,0 +1,72 @@
+diff --git a/backend/internal/services/exchange_monthly_guard.go b/backend/internal/services/exchange_monthly_guard.go
+index a5b2d8a..ed75c05 100644
+--- a/backend/internal/services/exchange_monthly_guard.go
++++ b/backend/internal/services/exchange_monthly_guard.go
+@@ -33,15 +33,35 @@ func exchangeMonthlySeriesLockTTL(now time.Time) time.Duration {
+ 	return ttl
+ }
+ 
+-func exchangeMonthlySeriesForProduct(product *models.Product, prizeName string) exchangeMonthlySeries {
+-	if product != nil {
+-		category := strings.TrimSpace(product.Category)
+-		if category != "" && !strings.HasPrefix(category, "未知分类") {
+-			return exchangeCategoryMonthlySeries(category)
++// isCoarseExchangeCategory 判断分类是不是「大杂烩」，这种分类不适合当系列键。
++func isCoarseExchangeCategory(category string) bool {
++	category = strings.TrimSpace(category)
++	if category == "" {
++		return true
++	}
++	if strings.HasPrefix(category, "未知分类") {
++		return true
++	}
++	// 「其他权益奖品」里面混着云空间、tokens、各种会员，粒度太粗
++	return category == "其他权益奖品"
++}
++
++// exchangeProductFamily 去掉时长后缀，得到「商品家族」：
++// 移动云盘100G云空间月卡 / 年卡 -> 移动云盘100G云空间（同系列）
++// 移动云盘钻石会员季卡 -> 移动云盘钻石会员
++func exchangeProductFamily(name string) string {
++	for _, suffix := range []string{"半年卡", "季度卡", "季卡", "周卡", "月卡", "年卡"} {
++		if strings.HasSuffix(name, suffix) && len(name) > len(suffix) {
++			return strings.TrimSuffix(name, suffix)
+ 		}
+ 	}
++	return name
++}
+ 
++func exchangeMonthlySeriesForProduct(product *models.Product, prizeName string) exchangeMonthlySeries {
+ 	name := normalizeExchangeSeriesText(prizeName)
++
++	// 1) 已知会员/权益大类：仍按大类合并，避免同类权益重复兑
+ 	switch {
+ 	case strings.Contains(name, "音乐") ||
+ 		strings.Contains(name, "绿钻") ||
+@@ -66,6 +86,26 @@ func exchangeMonthlySeriesForProduct(product *models.Product, prizeName string)
+ 		return exchangeCategoryMonthlySeries("咖啡饮品权益")
+ 	}
+ 
++	category := ""
++	if product != nil {
++		category = strings.TrimSpace(product.Category)
++	}
++
++	// 2) 大杂烩分类：按商品家族细分
++	if name != "" && isCoarseExchangeCategory(category) {
++		if family := exchangeProductFamily(name); family != "" {
++			return exchangeMonthlySeries{
++				Key:   "family:" + family,
++				Label: strings.TrimSpace(prizeName),
++			}
++		}
++	}
++
++	// 3) 其余仍按分类
++	if category != "" && !strings.HasPrefix(category, "未知分类") {
++		return exchangeCategoryMonthlySeries(category)
++	}
++
+ 	if name == "" {
+ 		return exchangeMonthlySeries{}
+ 	}

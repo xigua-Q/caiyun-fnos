@@ -116,7 +116,7 @@ nginx 的 trust 脚本只写 `/tmp` 下的文件、不改 `conf.d/default.conf`�
 worker 每轮执行都要 `SELECT … key_name='exchange_enabled'`，命中 0 行——功能按默认开启
 处理，不影响使用，但每次白查一次库。补一行 `exchange_enabled=true`。
 
-### 3. 月度保护按「分类」判定，粒度过粗（未修，需改上游代码）
+### 3. 月度保护按「分类」判定，粒度过粗（已修，用补丁版后端）
 
 `exchange_monthly_guard.go` 里 `exchangeMonthlySeriesForProduct()` 优先用
 `product.category` 当系列键。而这些商品的分类是「其他权益奖品」这种大桶
@@ -126,8 +126,31 @@ worker 每轮执行都要 `SELECT … key_name='exchange_enabled'`，命中 0 �
 - 兑成功后连新建同分类任务都会被 400 拦（`本月已兑换同系列商品，已触发月度保护`）；
 - 锁同时写在 `exchange_records` 和 Redis `exchange:series:<uid>:<rule>:<yyyy-mm>:<系列>`。
 
-想按「同系列商品」而不是「同分类」判定，得改 `exchangeMonthlySeriesForProduct`
-（例如按 `prize_id` 前缀切系列）并重新编译后端。
+`patches/monthly-series.patch` 把这处判定改成：
+
+1. 音乐 / 视频 / 流量 / 外卖 / 奶茶 / 咖啡这些已知大类，**仍然按大类合并**（同类权益不重复兑）；
+2. 分类是「大杂烩」（`其他权益奖品` / `未知分类*` / 空）时，改用**商品家族**当系列键
+   —— 名字去掉 `周卡/月卡/季卡/年卡` 后的部分：
+
+   | 商品 | 系列 |
+   | --- | --- |
+   | 移动云盘100G云空间**月卡** | 移动云盘100g云空间 |
+   | 移动云盘100G云空间**年卡** | 移动云盘100g云空间（同系列，互斥） |
+   | 移动云盘1T云空间月卡 | 移动云盘1t云空间（不同系列，可各兑一件） |
+   | 移动云盘100万tokens叠加包 | 移动云盘100万tokens（不同系列） |
+
+重建镜像：
+
+```bash
+git clone --depth 1 https://github.com/3238614968/caiyun /tmp/caiyun
+./scripts/build-backend-patched.sh /tmp/caiyun
+docker tag caiyun-backend:patched caiyun-backend:local && ./manage.sh up
+```
+
+回滚原版：`docker tag caiyun-backend:pre-patch caiyun-backend:local && ./manage.sh up`。
+
+> 注意：这是**唯一**需要 fork 上游代码的地方（补丁 45 行，只碰一个文件）。
+> 上游发新版时 `git apply` 可能冲突，届时按同样思路重打一次即可。
 
 解除某个账号的本月限制（只影响本地判定，上游记账不变）：
 
