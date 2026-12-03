@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 云盘助手（caiyun）— 飞牛 NAS 管理脚本
 #
-# 手工部署：本文件在 <APP-DIR>/
+# 手工部署：本文件在 /vol2/1000/docker/caiyun/
 # FPK 安装：本文件在 /vol<N>/@appcenter/caiyun/，状态在 /vol<N>/@appdata/caiyun/
 #
 # 路径一律现场推导，两种布局通用。
@@ -40,6 +40,7 @@ usage() {
   ./manage.sh refresh-origins  重算跨域白名单（换 IP/用主机名访问时用）
   ./manage.sh autotune      立刻执行「连败任务自动下架」（默认只报告，加 --apply 才改）
   ./manage.sh tasks         看当前上架/下架任务数
+  ./manage.sh fix-db        检查并修复上游已知的库层问题（抢兑时间 / 配置缺失）
 
 备份恢复
   ./manage.sh backup        备份数据库 + .env（含加密密钥）到 backups/
@@ -188,7 +189,11 @@ cmd_uninstall_cron() {
 }
 
 case "${1:-help}" in
-    up)        dc up -d && dc ps ;;
+    up)
+        dc up -d && dc ps
+        # 抢兑时间/配置的库层修复是幂等的，每次启动顺手补一遍，避免重建库后失效
+        [ -x "$DIR/bin/caiyun-db-fix.sh" ] && "$DIR/bin/caiyun-db-fix.sh" --apply >/dev/null 2>&1 || true
+        ;;
     down)      dc stop -t 75 && echo "已停止（数据保留在 $VAR_DIR）" ;;
     restart)   dc restart && dc ps ;;
     ps)        dc ps ;;
@@ -224,6 +229,7 @@ case "${1:-help}" in
         echo "跑起来后另开一个窗口看进度：  ./manage.sh watch"
         ;;
     refresh-origins) "$DIR/bin/caiyun-origins.sh" --apply ;;
+    fix-db)    shift; "$DIR/bin/caiyun-db-fix.sh" "$@" ;;
     backup)    cmd_backup ;;
     restore)   shift; cmd_restore "$@" ;;
     creds)

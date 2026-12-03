@@ -94,6 +94,52 @@ nginx 的 trust 脚本只写 `/tmp` 下的文件、不改 `conf.d/default.conf`�
 
 若某个浏览器还留着更早的旧副本，**硬刷新一次**（Ctrl+Shift+R）即可，之后不会再出现。
 
+## 上游已知问题与库层修复
+
+上游后端是预编译产物，这里不 fork，只做**库层/运维层**的补救。
+`./manage.sh fix-db` 检查，`./manage.sh fix-db --apply` 执行（幂等，`up` 时会自动跑一次）。
+
+### 1. 单时间点抢兑任务被排到 00:00（已修）
+
+建任务时如果只传 `restock_times`（单值）而不传 `scheduled_exchange_time`，
+后端把空串写进 `exchange_tasks.scheduled_exchange_time`，MySQL 的 TIME 列把它变成
+`00:00:00`。而调度器 `exchangeTaskCandidateTimes()` 的规则是「scheduled 非空就优先用它」——
+非空判断成立，真正的时间被丢弃，任务只在每天 0 点尝试，永远等不到 10:00 / 16:00 补货。
+
+前端向导单时间点会同时传两个字段，所以只在直接调 API 时踩到。
+
+修法：`BEFORE INSERT / BEFORE UPDATE` 触发器把**单值** `restock_times` 回填到
+`scheduled_exchange_time`（多时间点任务不动，真正的 00:00 任务也不动）。
+
+### 2. `system_configs` 缺 `exchange_enabled` 行（已修）
+
+worker 每轮执行都要 `SELECT … key_name='exchange_enabled'`，命中 0 行——功能按默认开启
+处理，不影响使用，但每次白查一次库。补一行 `exchange_enabled=true`。
+
+### 3. 月度保护按「分类」判定，粒度过粗（未修，需改上游代码）
+
+`exchange_monthly_guard.go` 里 `exchangeMonthlySeriesForProduct()` 优先用
+`product.category` 当系列键。而这些商品的分类是「其他权益奖品」这种大桶
+（云空间月卡 / tokens 叠加包 / 各种会员全在里面），于是：
+
+- 一个账号本月兑任意一件，**同分类所有商品**都不能再兑；
+- 兑成功后连新建同分类任务都会被 400 拦（`本月已兑换同系列商品，已触发月度保护`）；
+- 锁同时写在 `exchange_records` 和 Redis `exchange:series:<uid>:<rule>:<yyyy-mm>:<系列>`。
+
+想按「同系列商品」而不是「同分类」判定，得改 `exchangeMonthlySeriesForProduct`
+（例如按 `prize_id` 前缀切系列）并重新编译后端。
+
+解除某个账号的本月限制（只影响本地判定，上游记账不变）：
+
+```bash
+# 1) 删本地兑换记录（月度保护按 exchange_records 查）
+docker exec caiyun-mysql mysql -uroot -p"$PW" \
+  -e "use caiyun; delete from exchange_records where exchange_rule_id=<rule_id> and status='success'"
+# 2) 删 Redis 里那把同系列锁，否则仍然拦
+docker exec caiyun-redis redis-cli -a "$RP" --scan --pattern 'exchange:series:*'
+docker exec caiyun-redis redis-cli -a "$RP" del 'exchange:series:1:<rule_id>:<yyyy-mm>:category:<分类>'
+```
+
 ## 目录
 
 ```
