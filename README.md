@@ -210,18 +210,23 @@ cron 由 `./manage.sh install-cron` 一并安装（`*/10`）。
 2. `RunSelectedContext()` 每个任务边界回调一次：`{user_id, account_id, index, total, task_type, status}`；
 3. worker 启动时注入 hook，用现成的 ws hub 推 `task.progress` 事件。
 
-前端不动 SPA，走注入（`notify-admin/static/progress-widget.js`）：自己开一条
-`EventSource('/events')` 收 `task.progress`，在右下角渲染进度条：
+**前端不改 SPA，也不另开卡片**：面板右下角本来就有 `ActivityDock`（「后台任务已更新」
+那个浮层），再挂一张卡会互相压住。`notify-admin/static/progress-widget.js` 直接接管那个
+浮层的标题区：
 
 ```
-跑批进度            14/14
-[==============]
-136****3412 · 刚完成 after_task · 成功
+跑批进度 14/14
+147****4367 · 刚完成 after_task · 成功
+━━━━━━━━━━━━━━━━━━━━
 ```
 
-- 150 秒没有新事件自动隐藏（视为跑完或中断）；
-- 数字是**本轮实际要跑的任务数**：当天已成功过的任务会被跳过，所以第二次手动触发
-  可能显示 `14/14` 而不是 `32/32`，这是真实工作量，不是少算。
+- 进度条用 `small::before` + CSS 变量 `--caiyun-progress` 画，**不往 Vue 管理的节点里塞子元素**；
+- Vue 重渲染会把文案盖回「后台任务已更新」，用 `MutationObserver` 盯着补写；
+- 150 秒没有新事件就恢复原文案（视为跑完或中断）；
+- 浮层不存在时（比如登录页）才退回独立小卡片。
+
+数字是**本轮实际要跑的任务数**：当天已成功过的任务会被跳过，所以第二次手动触发
+可能显示 `14/14` 而不是 `32/32`，这是真实工作量，不是少算。
 
 重建镜像与前端注入：
 
