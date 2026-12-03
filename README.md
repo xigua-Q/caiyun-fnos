@@ -163,6 +163,38 @@ docker exec caiyun-redis redis-cli -a "$RP" --scan --pattern 'exchange:series:*'
 docker exec caiyun-redis redis-cli -a "$RP" del 'exchange:series:1:<rule_id>:<yyyy-mm>:category:<分类>'
 ```
 
+## 通知中心「清空」后又回来
+
+**现象**：点「清空」，通知列表清空；刷新页面，刚才清掉的通知又全部回来，未读红点也回来了。
+
+**原因**：不是浏览器缓存的问题，是服务端在重放。
+
+上游把每条实时事件都写进 `web_socket_messages`，客户端重连时按 `is_delivered = 0`
+把「未投递」的消息全部补发一遍。但面板前端走的是 SSE（`/events`），而 `ws/sse.go`
+里那条路径**刻意不 ACK**（注释大意：HTTP 响应写完不代表客户端真收到了）。
+结果所有消息永远停在未投递状态，保留期又是 7 天（`WSMessageRetentionDays = 7`）——
+每次刷新页面，服务端就把这 7 天积压的事件完整喂一遍，前端照单全收转成通知。
+
+「清空」只清了浏览器 `localStorage` 里的那份副本，服务端并不知道。
+
+**处理**：`bin/caiyun-ws-clean.sh` 每 10 分钟把「已经过去 10 分钟」的未投递消息
+标记成已投递（`is_delivered = 1` + `delivered_at` + `acked_at`）。重放窗口于是只剩最近
+10 分钟：
+
+- 断线重连、刷新页面仍然能补到刚刚错过的消息；
+- 几小时前的历史事件不会再被反复喂给新开的页面，清空之后就是真的空了。
+
+```bash
+./manage.sh ws-clean                 # 手动跑一次（默认 10 分钟阈值）
+./bin/caiyun-ws-clean.sh --minutes 0 # 把存量全部标记为已投递（首次部署时用）
+```
+
+cron 由 `./manage.sh install-cron` 一并安装（`*/10`）。
+
+> 定时任务装在 **root** 的 crontab 下（脚本要用 `sudo docker`）。`manage.sh`
+> 在非 root 身份执行时会自动走 `sudo -n crontab`，避免同一份任务同时落进普通用户
+> 的 crontab 而重复执行。
+
 ## 目录
 
 ```

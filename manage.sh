@@ -41,6 +41,7 @@ usage() {
   ./manage.sh autotune      立刻执行「连败任务自动下架」（默认只报告，加 --apply 才改）
   ./manage.sh tasks         看当前上架/下架任务数
   ./manage.sh fix-db        检查并修复上游已知的库层问题（抢兑时间 / 配置缺失）
+  ./manage.sh ws-clean      清理通知重放队列（清空后又回来的根因）
 
 备份恢复
   ./manage.sh backup        备份数据库 + .env（含加密密钥）到 backups/
@@ -165,26 +166,32 @@ cmd_restore() {
     echo "完成。若账号显示「解密失败」，说明密钥与库不匹配，用 $pre 回滚。"
 }
 
+# 定时任务装在 root 下（脚本里要 sudo docker）。普通用户直接跑 manage.sh 时
+# 如果落到自己的 crontab，就会和 root 那份重复执行，所以这里显式走 sudo。
+CRONTAB="crontab"
+[ "$(id -u)" -ne 0 ] && CRONTAB="sudo -n crontab"
+
 cmd_install_cron() {
     local bin="$DIR/bin" body
     body=$(cat <<CRON
 # >>> caiyun 自动任务（由 manage.sh install-cron 维护，勿手改这段）>>>
 */5 * * * * ${DIR}/bin/caiyun-report.sh >/dev/null 2>&1
 30 9 * * * ${DIR}/bin/caiyun-autotune.sh --apply >/dev/null 2>&1
+*/10 * * * * ${DIR}/bin/caiyun-ws-clean.sh >/dev/null 2>&1
 # <<< caiyun 自动任务 <<<
 CRON
 )
     local cur
-    cur="$(crontab -l 2>/dev/null | sed '/# >>> caiyun 自动任务/,/# <<< caiyun 自动任务/d')"
-    printf '%s\n%s\n' "$cur" "$body" | crontab -
-    echo "已写入 root 定时任务："
-    crontab -l | grep -A3 'caiyun 自动任务'
+    cur="$($CRONTAB -l 2>/dev/null | sed '/# >>> caiyun 自动任务/,/# <<< caiyun 自动任务/d')"
+    printf '%s\n%s\n' "$cur" "$body" | $CRONTAB -
+    echo "已写入定时任务（$CRONTAB）："
+    $CRONTAB -l | grep -A4 'caiyun 自动任务'
 }
 
 cmd_uninstall_cron() {
     local cur
-    cur="$(crontab -l 2>/dev/null | sed '/# >>> caiyun 自动任务/,/# <<< caiyun 自动任务/d')"
-    printf '%s\n' "$cur" | crontab -
+    cur="$($CRONTAB -l 2>/dev/null | sed '/# >>> caiyun 自动任务/,/# <<< caiyun 自动任务/d')"
+    printf '%s\n' "$cur" | $CRONTAB -
     echo "已移除 caiyun 定时任务"
 }
 
@@ -230,6 +237,10 @@ case "${1:-help}" in
         ;;
     refresh-origins) "$DIR/bin/caiyun-origins.sh" --apply ;;
     fix-db)    shift; "$DIR/bin/caiyun-db-fix.sh" "$@" ;;
+    ws-clean)
+        shift
+        "$DIR/bin/caiyun-ws-clean.sh" "$@"
+        ;;
     backup)    cmd_backup ;;
     restore)   shift; cmd_restore "$@" ;;
     creds)
