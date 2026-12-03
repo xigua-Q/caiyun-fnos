@@ -1,0 +1,79 @@
+diff --git a/backend/internal/app/worker/run.go b/backend/internal/app/worker/run.go
+index c799d1e..e640e3f 100644
+--- a/backend/internal/app/worker/run.go
++++ b/backend/internal/app/worker/run.go
+@@ -94,6 +94,25 @@ func Run(ctx context.Context, args []string) error {
+ 	operationService := sharedServices.Operation
+ 	taskQueue := sharedServices.TaskQueue
+ 	operationService.SetEventPublisher(ws.NewOperationEventPublisher(wsHub))
++
++	// 任务级进度：一条 operation 里串行跑 30+ 个任务，前端只能看到「执行中」。
++	// 在任务边界把进度推给该用户，面板据此显示「3/32」。
++	services.TaskProgressHook = func(ctx context.Context, ev services.TaskProgressEvent) {
++		if ev.UserID == 0 {
++			return
++		}
++		wsHub.SendToUser(ev.UserID, ws.Message{
++			Type: "task.progress",
++			Data: map[string]any{
++				"account_id": ev.AccountID,
++				"index":      ev.Index,
++				"total":      ev.Total,
++				"task_type":  ev.TaskType,
++				"status":     ev.Status,
++				"at":         time.Now().Format(time.RFC3339),
++			},
++		})
++	}
+ 	log.Printf("任务队列后端: %s", bootstrap.TaskQueueBackendName())
+ 
+ 	// 初始化任务监控器
+diff --git a/backend/internal/services/task_execution.go b/backend/internal/services/task_execution.go
+index 11b9c83..7d0e0ec 100644
+--- a/backend/internal/services/task_execution.go
++++ b/backend/internal/services/task_execution.go
+@@ -155,6 +155,18 @@ func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string)
+ 		}
+ 		result.Message = version.Annotate(result.Message)
+ 		results = append(results, *result)
++
++		// 每个任务边界推一次进度，前端据此显示「已完成 / 总数」
++		if TaskProgressHook != nil && r.account != nil {
++			TaskProgressHook(ctx, TaskProgressEvent{
++				UserID:    r.account.UserID,
++				AccountID: r.account.ID,
++				Index:     len(results),
++				Total:     len(taskCodes),
++				TaskType:  normalizedCode,
++				Status:    result.Status,
++			})
++		}
+ 	}
+ 
+ 	r.finalCloudCount, r.finalCloudKnown = r.getCurrentCloudCount()
+diff --git a/backend/internal/services/task_progress.go b/backend/internal/services/task_progress.go
+new file mode 100644
+index 0000000..06bbeab
+--- /dev/null
++++ b/backend/internal/services/task_progress.go
+@@ -0,0 +1,20 @@
++package services
++
++import "context"
++
++// TaskProgressEvent 描述「按任务」的执行进度。
++// 上游在账号跑批时一条 operation 里串行跑 30+ 个任务，但只在整个 operation
++// 结束时才落库，面板上只能看到「后台操作 执行中」，看不出跑到第几个。
++// 这里在任务边界回调一次，用于把「3/32」这类进度推给前端。
++type TaskProgressEvent struct {
++	UserID    uint
++	AccountID uint
++	Index     int    // 已完成（含跳过）的任务数
++	Total     int    // 本轮任务总数
++	TaskType  string // 刚结束的任务编码
++	Status    string // success / failed / skipped
++}
++
++// TaskProgressHook 由 worker 进程启动时注入（它持有 ws hub）。
++// 为 nil 时静默跳过，API 进程不设置，因此不会重复推送。
++var TaskProgressHook func(ctx context.Context, ev TaskProgressEvent)

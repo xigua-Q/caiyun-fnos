@@ -195,6 +195,41 @@ cron 由 `./manage.sh install-cron` 一并安装（`*/10`）。
 > 在非 root 身份执行时会自动走 `sudo -n crontab`，避免同一份任务同时落进普通用户
 > 的 crontab 而重复执行。
 
+## 跑批进度（3/32 这种）
+
+**问题**：面板右下角只有「后台操作 执行中」，一条 operation 里串行跑 30+ 个任务，
+跑 20 多分钟也看不出跑到第几个。
+
+**上游为什么没有**：`TaskRunner.RunSelectedContext()` 在任务循环里啥都不上报，
+整条 operation 只在全部跑完时落库；`operations` 表也没有 progress 字段，
+前端 `ActivityDock.vue` 只渲染 `type` + `status`。
+
+**做法**（`patches/task-progress.patch`，3 个文件）：
+
+1. 新增 `services.TaskProgressHook`（默认 nil，API 进程不设置，因此不会重复推送）；
+2. `RunSelectedContext()` 每个任务边界回调一次：`{user_id, account_id, index, total, task_type, status}`；
+3. worker 启动时注入 hook，用现成的 ws hub 推 `task.progress` 事件。
+
+前端不动 SPA，走注入（`notify-admin/static/progress-widget.js`）：自己开一条
+`EventSource('/events')` 收 `task.progress`，在右下角渲染进度条：
+
+```
+跑批进度            14/14
+[==============]
+136****3412 · 刚完成 after_task · 成功
+```
+
+- 150 秒没有新事件自动隐藏（视为跑完或中断）；
+- 数字是**本轮实际要跑的任务数**：当天已成功过的任务会被跳过，所以第二次手动触发
+  可能显示 `14/14` 而不是 `32/32`，这是真实工作量，不是少算。
+
+重建镜像与前端注入：
+
+```bash
+./scripts/build-backend-patched.sh /path/to/caiyun   # 两个补丁一起打
+docker tag caiyun-backend:patched caiyun-backend:local && ./manage.sh up
+```
+
 ## 目录
 
 ```

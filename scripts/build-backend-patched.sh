@@ -21,20 +21,24 @@ GOPROXY_ARG="${2:-https://goproxy.cn,direct}"
 [ -d "$SRC/backend" ] || { echo "不是上游仓库根目录: $SRC" >&2; exit 1; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PATCH="$HERE/patches/monthly-series.patch"
-[ -f "$PATCH" ] || { echo "找不到补丁文件: $PATCH" >&2; exit 1; }
+[ -d "$HERE/patches" ] || { echo "找不到 patches 目录: $HERE/patches" >&2; exit 1; }
 
 DK="docker"
 docker info >/dev/null 2>&1 || DK="sudo -n docker"
 
 echo "== 1/4 应用补丁 =="
 cd "$SRC"
-if grep -q 'exchangeProductFamily' backend/internal/services/exchange_monthly_guard.go 2>/dev/null; then
-    echo "  源码已含补丁，跳过"
-else
-    git apply --check "$PATCH" 2>/dev/null && git apply "$PATCH" || patch -p1 < "$PATCH"
-    echo "  已应用"
-fi
+for p in "$HERE"/patches/*.patch; do
+    [ -f "$p" ] || continue
+    name="$(basename "$p")"
+    if git apply --check "$p" >/dev/null 2>&1; then
+        git apply "$p" && echo "  已应用 $name"
+    elif patch -p1 --dry-run < "$p" >/dev/null 2>&1; then
+        patch -p1 < "$p" >/dev/null && echo "  已应用 $name (patch)"
+    else
+        echo "  $name 已应用或冲突，跳过"
+    fi
+done
 
 echo "== 2/4 编译（golang 镜像内构建，GOPROXY=$GOPROXY_ARG）=="
 cd "$SRC/backend"

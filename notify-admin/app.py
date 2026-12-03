@@ -298,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("app.js", "application/javascript; charset=utf-8")
         if path == "/style.css":
             return self._static("style.css", "text/css; charset=utf-8")
+        if path == "/progress-widget.js":
+            return self._static("progress-widget.js", "application/javascript; charset=utf-8")
         if path == "/nav-inject.js":
             # 被 nginx 注入到面板 index.html 里，用来往侧边栏加「通知设置」入口
             return self._static("nav-inject.js", "application/javascript; charset=utf-8")
